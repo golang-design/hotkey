@@ -94,27 +94,45 @@ static int lastGrabError = 0;
 // our own display, so other threads' handlers (e.g. GDK's) are never swapped.
 static int grabErrorHook(Display *d, xError *err, XExtCodes *codes,
                          int *ret_code) {
+  if (err->majorCode == X_UngrabKey) {
+    *ret_code = 0;
+    return 1;
+  }
   if (err->majorCode != X_GrabKey)
     return 0;
-  lastGrabError = err->errorCode;
+  if (lastGrabError == 0)
+    lastGrabError = err->errorCode;
   *ret_code = 0;
   return 1;
 }
 
 // grabHotkey grabs key on display d once per modifier mask in mods (the
-// NumLock/CapsLock variants). It XSyncs so that a BadAccess -- the
-// combination is already grabbed by another client -- is reported
-// synchronously instead of terminating the program via Xlib's default error
-// handler. Returns 0 on success, 1 if the combination is unavailable. Callers
-// must serialize this (it uses a process-global error slot).
+// NumLock/CapsLock variants). It XSyncs so that an error from the grab is
+// reported synchronously instead of terminating the program via Xlib's
+// default error handler. Callers must serialize this (it uses a
+// process-global error slot). It returns one of:
+//
+//   0  the key is grabbed
+//   1  BadAccess: another client already grabbed the combination
+//   2  the keysym is on no key of the current keymap
+//   3  the server refused the grab for another reason (e.g. BadValue for
+//      modifier bits outside the eight X modifiers)
+//
+// On a nonzero return nothing stays grabbed.
 int grabHotkey(Display *d, unsigned int *mods, int nmods, int key) {
+  // XKeysymToKeycode returns 0 for a keysym the keymap does not have, and a
+  // keycode of 0 is AnyKey to XGrabKey: the grab would take every key with
+  // these modifiers.
+  int keycode = XKeysymToKeycode(d, key);
+  if (keycode == 0)
+    return 2;
+
   XExtCodes *codes = XAddExtension(d);
   if (codes == NULL)
-    return 1;
+    return 3;
   XESetError(d, codes->extension, grabErrorHook);
 
   lastGrabError = 0;
-  int keycode = XKeysymToKeycode(d, key);
   for (int i = 0; i < nmods; i++) {
     XGrabKey(d, keycode, mods[i], DefaultRootWindow(d), False, GrabModeAsync,
              GrabModeAsync);
@@ -122,11 +140,15 @@ int grabHotkey(Display *d, unsigned int *mods, int nmods, int key) {
   // Xlib only runs extension error hooks for errors read inside _XReply, which
   // XSync goes through, so nothing may read the connection before this point.
   XSync(d, False);
-  if (lastGrabError == BadAccess) {
+  if (lastGrabError != 0) {
+    int rc = lastGrabError == BadAccess ? 1 : 3;
+    // Some of the variants may have been grabbed before the one that failed.
+    // An ungrab of a variant that was never grabbed is not an error.
     for (int i = 0; i < nmods; i++) {
       XUngrabKey(d, keycode, mods[i], DefaultRootWindow(d));
     }
-    return 1;
+    XSync(d, False);
+    return rc;
   }
   XSelectInput(d, DefaultRootWindow(d), KeyPressMask);
   return 0;
