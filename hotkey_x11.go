@@ -62,6 +62,15 @@ type platformHotkey struct {
 var errNoDisplay = errors.New("hotkey: cannot open the X11 display; is DISPLAY set? " +
 	"Under Wayland, global hotkeys need XWayland")
 
+// errNoKeycode is what register reports for a key the keyboard layout does
+// not have, such as F20 or a media key on most keyboards.
+var errNoKeycode = errors.New("hotkey: failed to register, the key is not in the current X11 keymap")
+
+// errGrabRefused is what register reports when the X server refuses the grab
+// for a reason other than a conflict, such as a modifier outside ModCtrl,
+// ModShift and Mod1 to Mod5.
+var errGrabRefused = errors.New("hotkey: failed to register, the X server refused the key or its modifiers")
+
 // grabMu serializes the grab in register across hotkeys, because the C side
 // records a grab conflict in a process-global error slot.
 var grabMu sync.Mutex
@@ -98,7 +107,14 @@ func (hk *Hotkey) register() error {
 	grabMu.Unlock()
 	if rc != 0 {
 		C.cleanupConnection(display, window)
-		return errRegisterFailed
+		switch rc {
+		case 1:
+			return errRegisterFailed
+		case 2:
+			return errNoKeycode
+		default:
+			return errGrabRefused
+		}
 	}
 
 	hk.display = display

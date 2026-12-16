@@ -67,6 +67,9 @@ Note platform specific details:
   correctly register the key combination, one must use the correct
   underlying keycode combination. For example, a regular Ctrl+Alt+S
   might be registered as: Ctrl+Mod2+Mod4+S.
+- On Linux (X11), `Register` returns an error for a key that the current
+  keyboard layout does not have, which is common for F13 to F20 and the
+  media keys.
 - If this package did not include a desired key, one can always provide
   the keycode to the API. For example, if a key code is 0x15, then the
   corresponding key is `hotkey.Key(0x15)`.

@@ -54,6 +54,46 @@ func TestRegisterConflict(t *testing.T) {
 	}
 }
 
+// TestRegisterUnmappedKey verifies that a key the keymap does not have is
+// reported as an error. Its keycode is 0, which XGrabKey reads as AnyKey, so
+// registering it used to succeed and grab every key with those modifiers.
+func TestRegisterUnmappedKey(t *testing.T) {
+	mods := []hotkey.Modifier{hotkey.ModCtrl, hotkey.ModShift}
+
+	// 0x1008ffff is in the XF86 vendor range and assigned to no key.
+	hk := hotkey.New(mods, hotkey.Key(0x1008ffff))
+	if err := hk.Register(); err == nil {
+		hk.Unregister()
+		t.Fatal("registering a key that is not in the keymap should return an error, got nil")
+	}
+
+	// Nothing may be left grabbed: another key with the same modifiers is free.
+	other := hotkey.New(mods, hotkey.KeyF7)
+	if err := other.Register(); err != nil {
+		t.Fatalf("registering a different key afterwards failed: %v", err)
+	}
+	other.Unregister()
+}
+
+// TestRegisterGrabRefused verifies that a grab the X server refuses for a
+// reason other than a conflict is reported as an error. Modifier bits above
+// the eight X modifiers raise BadValue, which used to be swallowed: Register
+// returned nil with nothing grabbed.
+func TestRegisterGrabRefused(t *testing.T) {
+	hk := hotkey.New([]hotkey.Modifier{hotkey.ModCtrl, hotkey.Modifier(1 << 12)}, hotkey.KeyF7)
+	if err := hk.Register(); err == nil {
+		hk.Unregister()
+		t.Fatal("registering with an invalid modifier should return an error, got nil")
+	}
+
+	// The same key with valid modifiers still registers.
+	ok := hotkey.New([]hotkey.Modifier{hotkey.ModCtrl}, hotkey.KeyF7)
+	if err := ok.Register(); err != nil {
+		t.Fatalf("registering with valid modifiers afterwards failed: %v", err)
+	}
+	ok.Unregister()
+}
+
 // TestRegisterKeepsGlobalErrorHandler verifies that registering never swaps the
 // process-global X error handler. Swapping it raced with other threads that
 // install their own (GDK does while opening its display) and could leave
