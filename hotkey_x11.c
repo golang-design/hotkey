@@ -7,6 +7,8 @@
 //go:build linux || openbsd
 
 #include <X11/Xlib.h>
+#include <X11/Xlibint.h> // XESetError, xError
+#include <X11/Xproto.h>  // X_GrabKey
 #include <X11/Xutil.h>
 #include <stdint.h>
 #include <string.h> // memset
@@ -88,28 +90,38 @@ void cleanupConnection(Display *d, Window w) {
 // single global slot is sufficient.
 static int lastGrabError = 0;
 
-int grabErrorHandler(Display *d, XErrorEvent *e) {
-  lastGrabError = e->error_code;
-  return 0;
+// grabErrorHook runs before the process-global handler, but only for errors on
+// our own display, so other threads' handlers (e.g. GDK's) are never swapped.
+static int grabErrorHook(Display *d, xError *err, XExtCodes *codes,
+                         int *ret_code) {
+  if (err->majorCode != X_GrabKey)
+    return 0;
+  lastGrabError = err->errorCode;
+  *ret_code = 0;
+  return 1;
 }
 
 // grabHotkey grabs key on display d once per modifier mask in mods (the
-// NumLock/CapsLock variants). It installs a temporary error handler and
-// XSyncs so that a BadAccess -- the combination is already grabbed by another
-// client -- is reported synchronously instead of terminating the program via
-// Xlib's default handler. Returns 0 on success, 1 if the combination is
-// unavailable. Callers must serialize this (it uses a process-global error
-// slot and swaps the process-global X error handler).
+// NumLock/CapsLock variants). It XSyncs so that a BadAccess -- the
+// combination is already grabbed by another client -- is reported
+// synchronously instead of terminating the program via Xlib's default error
+// handler. Returns 0 on success, 1 if the combination is unavailable. Callers
+// must serialize this (it uses a process-global error slot).
 int grabHotkey(Display *d, unsigned int *mods, int nmods, int key) {
+  XExtCodes *codes = XAddExtension(d);
+  if (codes == NULL)
+    return 1;
+  XESetError(d, codes->extension, grabErrorHook);
+
   lastGrabError = 0;
   int keycode = XKeysymToKeycode(d, key);
-  XErrorHandler old = XSetErrorHandler(grabErrorHandler);
   for (int i = 0; i < nmods; i++) {
     XGrabKey(d, keycode, mods[i], DefaultRootWindow(d), False, GrabModeAsync,
              GrabModeAsync);
   }
-  XSync(d, False); // force the server to deliver any grab error to our handler
-  XSetErrorHandler(old);
+  // Xlib only runs extension error hooks for errors read inside _XReply, which
+  // XSync goes through, so nothing may read the connection before this point.
+  XSync(d, False);
   if (lastGrabError == BadAccess) {
     for (int i = 0; i < nmods; i++) {
       XUngrabKey(d, keycode, mods[i], DefaultRootWindow(d));
@@ -119,6 +131,17 @@ int grabHotkey(Display *d, unsigned int *mods, int nmods, int key) {
   XSelectInput(d, DefaultRootWindow(d), KeyPressMask);
   return 0;
 }
+
+static int sentinelHandler(Display *d, XErrorEvent *e) { return 0; }
+
+// globalHandlerKept installs sentinelHandler globally and reports whether it
+// was still installed from the previous call. Used by tests.
+int globalHandlerKept() {
+  return XSetErrorHandler(sentinelHandler) == sentinelHandler;
+}
+
+// resetGlobalHandler restores Xlib's default error handler. Used by tests.
+void resetGlobalHandler() { XSetErrorHandler(NULL); }
 
 // waitHotkey delivers key events on display d until a cancel ClientMessage
 // (see sendCancel) breaks the loop out of XNextEvent so an unregister can take

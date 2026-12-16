@@ -54,6 +54,48 @@ func TestRegisterConflict(t *testing.T) {
 	}
 }
 
+// TestRegisterKeepsGlobalErrorHandler verifies that registering never swaps the
+// process-global X error handler. Swapping it raced with other threads that
+// install their own (GDK does while opening its display) and could leave
+// Xlib's default handler, which exits the program on the next X error.
+func TestRegisterKeepsGlobalErrorHandler(t *testing.T) {
+	hotkey.GlobalHandlerKept()
+	t.Cleanup(hotkey.ResetGlobalHandler)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		hk1 := hotkey.New([]hotkey.Modifier{hotkey.ModCtrl, hotkey.ModShift}, hotkey.KeyF9)
+		hk2 := hotkey.New([]hotkey.Modifier{hotkey.ModCtrl, hotkey.ModShift}, hotkey.KeyF9)
+		for i := 0; i < 200; i++ {
+			if err := hk1.Register(); err != nil {
+				t.Errorf("register: %v", err)
+				return
+			}
+			if err := hk2.Register(); err == nil {
+				t.Error("registering an already-grabbed hotkey should return an error, got nil")
+				hk2.Unregister()
+			}
+			if err := hk1.Unregister(); err != nil {
+				t.Errorf("unregister: %v", err)
+				return
+			}
+		}
+	}()
+
+	for running := true; running; {
+		select {
+		case <-done:
+			running = false
+		default:
+		}
+		if !hotkey.GlobalHandlerKept() {
+			<-done
+			t.Fatal("the global X error handler was replaced")
+		}
+	}
+}
+
 // TestHotkey should always run success.
 // This is a test to run and for manually testing, registered combination:
 // Ctrl+Alt+A (Ctrl+Mod2+Mod4+A on Linux)

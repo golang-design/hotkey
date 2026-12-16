@@ -22,6 +22,8 @@ void sendCancel(Display *d, Window window);
 void cleanupConnection(Display *d, Window window);
 int grabHotkey(Display *d, unsigned int* mods, int nmods, int key);
 void waitHotkey(uintptr_t hkhandle, Display *d);
+int globalHandlerKept();
+void resetGlobalHandler();
 */
 import "C"
 import (
@@ -61,8 +63,7 @@ var errNoDisplay = errors.New("hotkey: cannot open the X11 display; is DISPLAY s
 	"Under Wayland, global hotkeys need XWayland")
 
 // grabMu serializes the grab in register across hotkeys, because the C side
-// uses a process-global error slot and swaps the process-global X error
-// handler while probing for a conflict.
+// records a grab conflict in a process-global error slot.
 var grabMu sync.Mutex
 
 func (hk *Hotkey) register() error {
@@ -172,6 +173,12 @@ func lockVariants(mod Modifier) []uint32 {
 	}
 	return out
 }
+
+// globalHandlerKept reports whether the process-global X error handler is the
+// sentinel installed by the previous call (see hotkey_x11.c).
+func globalHandlerKept() bool { return C.globalHandlerKept() != 0 }
+
+func resetGlobalHandler() { C.resetGlobalHandler() }
 
 //export hotkeyDown
 func hotkeyDown(h uintptr) {
